@@ -1,0 +1,456 @@
+<!--
+  Financial Freedom — budget tool v0.1
+  Single-file, mobile-first. Vanilla JS.
+  Persistence is isolated in the Store module (one swap away from the Pi later).
+  Money model (v0.2 — realistic):
+    swaps are discretionary spending that lives INSIDE your income, not a bonus.
+    weekly discretionary = sum( (switched ? new_cost : current_cost) * per_week )
+    weekly surplus = weekly income - weekly bills - weekly discretionary
+    switching a swap doesn't add money; it lowers the drain, so surplus rises.
+    a goal's weeks-out = ceil((price - already_saved) / weekly surplus)
+    income can be weekly / biweekly / monthly; everything normalizes to weekly.
+-->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#13110e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Budget">
+<title>Budget</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Spline+Sans:wght@400;500;600&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#13110e;          /* deep dusk ground */
+    --ink-2:#1c1915;
+    --card:#211d18;
+    --line:#332d25;
+    --sand:#e9dcc6;         /* primary text, warm */
+    --sand-dim:#a99c84;
+    --amber:#e7a55c;        /* accent — the path */
+    --sage:#9bbf8a;         /* growth / freedom */
+    --sage-dim:#6f8a63;
+    --rust:#c97a5a;         /* warnings, gentle */
+    --shadow:0 8px 28px rgba(0,0,0,.45);
+    --r:16px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--ink);color:var(--sand)}
+  body{
+    font-family:"Spline Sans",system-ui,-apple-system,sans-serif;
+    font-size:16px;line-height:1.45;
+    padding:max(18px,env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom));
+    max-width:640px;margin:0 auto;
+    background:
+      radial-gradient(120% 60% at 50% -10%, #2a2419 0%, rgba(42,36,25,0) 55%),
+      var(--ink);
+    min-height:100vh;
+  }
+  .num{font-family:"Spline Sans Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+  h1{font-family:"Fraunces",Georgia,serif;font-weight:500;font-size:30px;line-height:1.05;margin:0;letter-spacing:-.01em}
+  .sub{color:var(--sand-dim);font-size:13.5px;margin:6px 0 0}
+  header{margin-bottom:22px}
+
+  /* surplus hero */
+  .hero{
+    background:linear-gradient(160deg,#262017,#1b1813);
+    border:1px solid var(--line);border-radius:20px;
+    padding:20px 20px 18px;box-shadow:var(--shadow);position:relative;overflow:hidden;
+  }
+  .hero::after{content:"";position:absolute;inset:0;background:
+    repeating-linear-gradient(115deg,rgba(231,165,92,.04) 0 2px,transparent 2px 9px);pointer-events:none}
+  .hero .lbl{color:var(--sand-dim);font-size:12px;letter-spacing:.12em;text-transform:uppercase}
+  .hero .big{font-family:"Fraunces",serif;font-weight:500;font-size:46px;line-height:1;margin:8px 0 4px;color:var(--amber)}
+  .hero .big.neg{color:var(--rust)}
+  .hero .meta{color:var(--sand-dim);font-size:13px}
+  .hero .boost{color:var(--sage);font-size:13px;margin-top:8px;font-weight:500}
+  .hero .engine{font-size:12.5px;color:var(--sand-dim);margin-top:12px;border-top:1px solid var(--line);padding-top:11px;font-style:italic;font-family:"Fraunces",serif}
+
+  section{margin-top:26px}
+  .sec-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px}
+  .sec-head h2{font-family:"Fraunces",serif;font-weight:500;font-size:19px;margin:0;letter-spacing:-.01em}
+  .sec-head .hint{color:var(--sand-dim);font-size:12px}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-bottom:10px}
+  .row{display:flex;align-items:center;gap:12px}
+  .grow{flex:1;min-width:0}
+  .nm{font-weight:500;font-size:15.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .det{color:var(--sand-dim);font-size:12.5px;margin-top:2px}
+  .amt{font-size:15px;white-space:nowrap}
+
+  /* goal card */
+  .goal .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+  .weeks{text-align:right;white-space:nowrap}
+  .weeks .w{font-family:"Fraunces",serif;font-size:24px;color:var(--amber);line-height:1}
+  .weeks .wl{font-size:11px;color:var(--sand-dim);letter-spacing:.06em;text-transform:uppercase}
+  .weeks.unreach .w{color:var(--rust);font-size:15px;font-family:"Spline Sans",sans-serif;font-weight:500}
+  .sooner{color:var(--sage);font-size:12.5px;margin-top:4px;font-weight:500}
+  .when{color:var(--sand-dim);font-size:12px;margin-top:2px;font-style:italic;font-family:"Fraunces",serif}
+  .bar{height:6px;background:#2c271f;border-radius:99px;margin-top:11px;overflow:hidden}
+  .bar > i{display:block;height:100%;background:linear-gradient(90deg,var(--sage-dim),var(--sage));border-radius:99px;transition:width .35s ease}
+
+  /* swap toggle */
+  .swap{display:flex;align-items:center;gap:12px}
+  .tog{width:46px;height:28px;border-radius:99px;background:#2c271f;border:1px solid var(--line);
+       position:relative;flex:0 0 auto;cursor:pointer;transition:background .2s}
+  .tog::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;
+       background:var(--sand-dim);transition:transform .2s,background .2s}
+  .tog.on{background:rgba(155,191,138,.22);border-color:var(--sage-dim)}
+  .tog.on::after{transform:translateX(18px);background:var(--sage)}
+  .swap .save{color:var(--sage);font-size:13px;white-space:nowrap}
+  .swap.off .save{color:var(--sand-dim)}
+
+  /* edit affordances */
+  .x{color:var(--sand-dim);font-size:13px;padding:6px;cursor:pointer;flex:0 0 auto}
+  .x:active{color:var(--rust)}
+  .addbtn{width:100%;background:transparent;border:1px dashed var(--line);color:var(--sand-dim);
+          padding:12px;border-radius:var(--r);font:inherit;font-size:14px;cursor:pointer}
+  .addbtn:active{border-color:var(--amber);color:var(--amber)}
+
+  /* inline form */
+  .form{background:var(--ink-2);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-bottom:10px}
+  .form label{display:block;font-size:12px;color:var(--sand-dim);margin:0 0 4px}
+  .form .fr{display:flex;gap:8px;margin-bottom:10px}
+  .form .fr > div{flex:1}
+  input,select{width:100%;background:var(--ink);border:1px solid var(--line);color:var(--sand);
+    font:inherit;font-size:15px;padding:10px 11px;border-radius:10px;outline:none}
+  input:focus,select:focus{border-color:var(--amber)}
+  input.num{font-family:"Spline Sans Mono",monospace}
+  .form .acts{display:flex;gap:8px;margin-top:4px}
+  .btn{flex:1;border:none;border-radius:10px;font:inherit;font-size:14px;font-weight:500;padding:11px;cursor:pointer}
+  .btn.go{background:var(--amber);color:#1c150c}
+  .btn.cancel{background:transparent;border:1px solid var(--line);color:var(--sand-dim)}
+
+  .income-edit{cursor:pointer}
+  .income-edit .nm{color:var(--amber)}
+  .foot{margin-top:34px;color:var(--sand-dim);font-size:11.5px;line-height:1.5;text-align:center}
+  .foot b{color:var(--sand);font-weight:500}
+  .empty{color:var(--sand-dim);font-size:13.5px;font-style:italic;font-family:"Fraunces",serif;padding:2px 2px 10px}
+  #loading{color:var(--sand-dim);text-align:center;padding:60px 0;font-family:"Fraunces",serif;font-style:italic}
+</style>
+
+<div id="loading">drawing the terrain…</div>
+<div id="app" style="display:none">
+  <header>
+    <h1>The Path</h1>
+    <p class="sub">Your weekly surplus is the engine. Each goal is a marker along it — not a deadline.</p>
+  </header>
+
+  <div class="hero">
+    <div class="lbl">Weekly surplus</div>
+    <div class="big num" id="surplus">$0</div>
+    <div class="meta num" id="surplusMeta">—</div>
+    <div class="boost" id="boost"></div>
+    <div class="engine" id="engine"></div>
+  </div>
+
+  <section>
+    <div class="sec-head"><h2>Income</h2><span class="hint">tap to edit</span></div>
+    <div id="incomeBox"></div>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>Goals</h2><span class="hint">things you're walking toward</span></div>
+    <div id="goals"></div>
+    <div id="goalForm"></div>
+    <button class="addbtn" id="addGoal">+ add a goal</button>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>Habit swaps</h2><span class="hint">flip on → timelines shrink</span></div>
+    <div id="swaps"></div>
+    <div id="swapForm"></div>
+    <button class="addbtn" id="addSwap">+ add a swap</button>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>Bills</h2><span class="hint" id="billTotal">—</span></div>
+    <div id="bills"></div>
+    <div id="billForm"></div>
+    <button class="addbtn" id="addBill">+ add a bill</button>
+  </section>
+
+  <p class="foot">
+    The math is here so the choice can be yours. Keeping a thing you love is allowed —
+    this just shows what each one costs in time.<br><br>
+    Numbers live in <b>this tool</b>, not the chat. Later the storage swaps to the Pi and this becomes part of the ledger.
+  </p>
+</div>
+
+<script>
+/* ---------- Store: the ONLY runtime-coupled code. Swap to Pi here later. ---------- */
+/* ---------- Store: the ONLY backend-coupled code. ----------
+   Now: localStorage (works offline on the phone, 24/7, no network, no third party).
+   Later: point load/save at the Pi over Tailscale — nothing else in the app changes. */
+const Store = {
+  KEY: "budget-state-v1",
+  async load(){
+    try{ const r = localStorage.getItem(this.KEY); return r ? JSON.parse(r) : null; }
+    catch(e){ return null; }
+  },
+  async save(state){
+    try{ localStorage.setItem(this.KEY, JSON.stringify(state)); }
+    catch(e){ console.error("save failed", e); }
+  }
+};
+
+/* ---------- defaults: editable seeds so the loop is visible immediately ---------- */
+const seed = () => ({
+  income: { amount: 0, freq: "biweekly" },
+  bills: [],
+  goals: [
+    { id: id(), name: "Example goal — edit me", price: 600, saved: 0 }
+  ],
+  swaps: [
+    { id: id(), name: "Nest latte → home latte", each_cur: 5, each_new: 1, per_week: 5, active: false },
+    { id: id(), name: "Lunch out → meal prep",   each_cur: 12, each_new: 4, per_week: 5, active: false }
+  ]
+});
+
+let S = null;
+const $ = s => document.querySelector(s);
+function id(){ return Math.random().toString(36).slice(2,9); }
+function money(n){
+  const sign = n < 0 ? "-" : "";
+  return sign + "$" + Math.abs(n).toLocaleString(undefined,{maximumFractionDigits: Math.abs(n)<100?2:0});
+}
+function freqToWeekly(amt, freq){
+  return freq==="weekly" ? amt
+       : freq==="biweekly" ? amt/2
+       : freq==="monthly" ? amt*12/52
+       : freq==="yearly" ? amt/52 : amt;
+}
+
+/* ---------- core math ---------- */
+function incomeWeekly(){ return freqToWeekly(+S.income.amount||0, S.income.freq||"biweekly"); }
+function weeklyBills(){ return (S.bills||[]).reduce((s,b)=> s + freqToWeekly(+b.amount||0, b.freq), 0); }
+// what switching a swap would free up per week (current cost - switched cost)
+function swapSaving(sw){ return Math.max(0, ((+sw.each_cur||0) - (+sw.each_new||0)) * (+sw.per_week||0)); }
+// the weekly drain of a swap given a chosen state: switched -> new cost, kept -> current cost
+function swapDrain(sw, switched){ return ((switched ? +sw.each_new||0 : +sw.each_cur||0)) * (+sw.per_week||0); }
+// total discretionary drain. mode "now" uses live toggles; "base" assumes nothing switched.
+function discretionary(mode){ return (S.swaps||[]).reduce((a,s)=> a + swapDrain(s, mode==="now" ? !!s.active : false), 0); }
+function activeSwapSavings(){ return (S.swaps||[]).filter(s=>s.active).reduce((a,s)=>a+swapSaving(s),0); }
+// surplus = income - bills - discretionary spend (which lives INSIDE income)
+function baseSurplus(){ return incomeWeekly() - weeklyBills() - discretionary("base"); }  // keep every habit
+function surplus(){ return incomeWeekly() - weeklyBills() - discretionary("now"); }        // with switches made
+function weeksFor(goal, rate){
+  const need = Math.max(0,(+goal.price||0) - (+goal.saved||0));
+  if(need<=0) return 0;
+  if(rate<=0) return Infinity;
+  return Math.ceil(need/rate);
+}
+function dateInWeeks(w){
+  const d = new Date(); d.setDate(d.getDate()+w*7);
+  return d.toLocaleDateString(undefined,{month:"short",day:"numeric"});
+}
+
+/* ---------- render ---------- */
+function render(){
+  const sNow = surplus(), sBase = baseSurplus(), boost = activeSwapSavings();
+
+  // hero
+  const surEl = $("#surplus");
+  surEl.textContent = money(sNow) + "/wk";
+  surEl.classList.toggle("neg", sNow < 0);
+  $("#surplusMeta").textContent = money(incomeWeekly()) + " in − " + money(weeklyBills()) + " bills − " + money(discretionary("now")) + " spending";
+  $("#boost").textContent = boost>0 ? "switching has freed + " + money(boost) + "/wk of your pay" : "";
+  $("#engine").textContent = sNow>0
+    ? "What's left of your pay each week is the engine. The goals below are just where it lands first."
+    : "Nothing left over right now — goals stay out of reach until there is. Trim a bill, or switch a habit to free up some of your pay. No rush, no guilt.";
+
+  // income
+  const iw = incomeWeekly(), per = S.income.freq||"biweekly";
+  $("#incomeBox").innerHTML =
+    `<div class="card income-edit" data-edit-income>
+       <div class="row"><div class="grow"><div class="nm">${(+S.income.amount||0)>0?"Paycheck":"Set your paycheck"}</div>
+       <div class="det num">${(+S.income.amount||0)>0?`${money(+S.income.amount)} ${per} · ${money(iw)}/wk`:"how much lands, and how often"}</div></div>
+       <div class="amt num">${money(+S.income.amount||0)}</div></div></div>`;
+
+  // goals
+  const g = $("#goals");
+  if(!S.goals.length){ g.innerHTML = `<div class="empty">No goals yet. Add the first thing you're saving toward.</div>`; }
+  else g.innerHTML = S.goals.map(goal=>{
+    const wNow = weeksFor(goal,sNow), wBase = weeksFor(goal,sBase);
+    const need = Math.max(0,(+goal.price||0)-(+goal.saved||0));
+    const prog = (+goal.price>0)? Math.min(100, 100*((+goal.saved||0)/(+goal.price))) : 0;
+    const unreach = !isFinite(wNow);
+    let sooner = "";
+    if(isFinite(wNow) && isFinite(wBase) && wBase>wNow){ sooner = `<div class="sooner">↓ ${wBase-wNow} wk sooner with swaps on</div>`; }
+    return `<div class="card goal">
+      <div class="top">
+        <div class="grow">
+          <div class="nm">${esc(goal.name)}</div>
+          <div class="det num">${money(+goal.price||0)}${(+goal.saved>0)?` · ${money(+goal.saved)} saved · ${money(need)} to go`:""}</div>
+        </div>
+        <div class="weeks ${unreach?"unreach":""}">
+          ${unreach ? `<div class="w">out of reach</div>`
+                    : `<div class="w num">${wNow}</div><div class="wl">weeks</div>`}
+        </div>
+      </div>
+      ${sooner}
+      ${(!unreach && wNow>0)?`<div class="when">at this rhythm, ~around ${dateInWeeks(wNow)}</div>`:""}
+      ${(+goal.saved>0)?`<div class="bar"><i style="width:${prog}%"></i></div>`:""}
+      <div class="row" style="margin-top:10px;justify-content:flex-end">
+        <span class="x" data-edit-goal="${goal.id}">edit</span><span class="x" data-del-goal="${goal.id}">remove</span>
+      </div>
+    </div>`;
+  }).join("");
+
+  // swaps
+  const sw = $("#swaps");
+  if(!S.swaps.length){ sw.innerHTML = `<div class="empty">No swaps yet. Add a habit you could change to free up cash.</div>`; }
+  else sw.innerHTML = S.swaps.map(s=>{
+    const save = swapSaving(s), drainNow = swapDrain(s, !!s.active);
+    return `<div class="card">
+      <div class="swap ${s.active?"":"off"}">
+        <div class="tog ${s.active?"on":""}" data-tog="${s.id}"></div>
+        <div class="grow"><div class="nm">${esc(s.name)}</div>
+          <div class="det num">${money(+s.each_cur||0)} → ${money(+s.each_new||0)} × ${+s.per_week||0}/wk · costs ${money(drainNow)}/wk now</div></div>
+        <div class="save num">${s.active?"saving":"switch"} +${money(save)}/wk</div>
+      </div>
+      <div class="row" style="margin-top:8px;justify-content:flex-end">
+        <span class="x" data-edit-swap="${s.id}">edit</span><span class="x" data-del-swap="${s.id}">remove</span>
+      </div>
+    </div>`;
+  }).join("");
+
+  // bills
+  $("#billTotal").textContent = money(weeklyBills()) + "/wk total";
+  const b = $("#bills");
+  if(!S.bills.length){ b.innerHTML = `<div class="empty">No bills yet. Add what has to get paid.</div>`; }
+  else b.innerHTML = S.bills.map(bill=>`<div class="card"><div class="row">
+      <div class="grow"><div class="nm">${esc(bill.name)}</div>
+        <div class="det num">${money(+bill.amount||0)} ${bill.freq} · ${money(freqToWeekly(+bill.amount||0,bill.freq))}/wk</div></div>
+      <span class="x" data-edit-bill="${bill.id}">edit</span><span class="x" data-del-bill="${bill.id}">remove</span>
+    </div>`).join("");
+
+  bind();
+}
+function esc(s){ return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+/* ---------- forms ---------- */
+function num(v){ return v.replace(/[^0-9.]/g,""); }
+function goalForm(g){
+  return `<div class="form">
+    <label>Goal name</label><input id="gn" value="${g?esc(g.name):""}" placeholder="New laptop, trip, emergency cushion…">
+    <div class="fr">
+      <div><label>Price</label><input id="gp" class="num" inputmode="decimal" value="${g?g.price:""}" placeholder="600"></div>
+      <div><label>Already saved</label><input id="gs" class="num" inputmode="decimal" value="${g?g.saved:0}" placeholder="0"></div>
+    </div>
+    <div class="acts"><button class="btn cancel" data-cancel>Cancel</button><button class="btn go" data-save-goal="${g?g.id:""}">Save</button></div>
+  </div>`;
+}
+function swapForm(s){
+  return `<div class="form">
+    <label>Swap name</label><input id="sn" value="${s?esc(s.name):""}" placeholder="Coffee out → coffee home">
+    <div class="fr">
+      <div><label>Cost now (each)</label><input id="sc" class="num" inputmode="decimal" value="${s?s.each_cur:""}" placeholder="5"></div>
+      <div><label>Cost after (each)</label><input id="snw" class="num" inputmode="decimal" value="${s?s.each_new:""}" placeholder="1"></div>
+      <div><label>Times / week</label><input id="spw" class="num" inputmode="decimal" value="${s?s.per_week:""}" placeholder="5"></div>
+    </div>
+    <div class="acts"><button class="btn cancel" data-cancel>Cancel</button><button class="btn go" data-save-swap="${s?s.id:""}">Save</button></div>
+  </div>`;
+}
+function billForm(b){
+  return `<div class="form">
+    <label>Bill name</label><input id="bn" value="${b?esc(b.name):""}" placeholder="Rent, phone, insurance…">
+    <div class="fr">
+      <div><label>Amount</label><input id="ba" class="num" inputmode="decimal" value="${b?b.amount:""}" placeholder="0"></div>
+      <div><label>How often</label><select id="bf">
+        <option value="weekly"${b&&b.freq==="weekly"?" selected":""}>weekly</option>
+        <option value="monthly"${!b||b.freq==="monthly"?" selected":""}>monthly</option>
+        <option value="yearly"${b&&b.freq==="yearly"?" selected":""}>yearly</option>
+      </select></div>
+    </div>
+    <div class="acts"><button class="btn cancel" data-cancel>Cancel</button><button class="btn go" data-save-bill="${b?b.id:""}">Save</button></div>
+  </div>`;
+}
+function incomeForm(){
+  const f = S.income.freq||"biweekly";
+  return `<div class="form">
+    <div class="fr">
+      <div><label>Paycheck amount</label><input id="iw" class="num" inputmode="decimal" value="${+S.income.amount||""}" placeholder="1100"></div>
+      <div><label>How often</label><select id="if">
+        <option value="weekly"${f==="weekly"?" selected":""}>weekly</option>
+        <option value="biweekly"${f==="biweekly"?" selected":""}>every 2 weeks</option>
+        <option value="monthly"${f==="monthly"?" selected":""}>monthly</option>
+      </select></div>
+    </div>
+    <div class="acts"><button class="btn cancel" data-cancel>Cancel</button><button class="btn go" data-save-income>Save</button></div>
+  </div>`;
+}
+function clearForms(){ ["#goalForm","#swapForm","#billForm"].forEach(s=>$(s).innerHTML=""); render(); }
+
+/* ---------- bind ---------- */
+function bind(){
+  document.querySelectorAll("[data-tog]").forEach(el=>el.onclick=async()=>{
+    const s=S.swaps.find(x=>x.id===el.dataset.tog); s.active=!s.active; await persist();
+  });
+  document.querySelectorAll("[data-del-goal]").forEach(el=>el.onclick=async()=>{ S.goals=S.goals.filter(x=>x.id!==el.dataset.delGoal); await persist(); });
+  document.querySelectorAll("[data-del-swap]").forEach(el=>el.onclick=async()=>{ S.swaps=S.swaps.filter(x=>x.id!==el.dataset.delSwap); await persist(); });
+  document.querySelectorAll("[data-del-bill]").forEach(el=>el.onclick=async()=>{ S.bills=S.bills.filter(x=>x.id!==el.dataset.delBill); await persist(); });
+
+  document.querySelectorAll("[data-edit-goal]").forEach(el=>el.onclick=()=>{ $("#goalForm").innerHTML=goalForm(S.goals.find(x=>x.id===el.dataset.editGoal)); wireForm(); });
+  document.querySelectorAll("[data-edit-swap]").forEach(el=>el.onclick=()=>{ $("#swapForm").innerHTML=swapForm(S.swaps.find(x=>x.id===el.dataset.editSwap)); wireForm(); });
+  document.querySelectorAll("[data-edit-bill]").forEach(el=>el.onclick=()=>{ $("#billForm").innerHTML=billForm(S.bills.find(x=>x.id===el.dataset.editBill)); wireForm(); });
+  const ie=document.querySelector("[data-edit-income]"); if(ie) ie.onclick=()=>{ $("#incomeBox").innerHTML=incomeForm(); wireForm(); };
+}
+function wireForm(){
+  const cancel=document.querySelector("[data-cancel]"); if(cancel) cancel.onclick=clearForms;
+  document.querySelectorAll("input.num").forEach(i=>i.oninput=()=>{ const p=i.selectionStart; i.value=num(i.value); });
+
+  const sg=document.querySelector("[data-save-goal]"); if(sg) sg.onclick=async()=>{
+    const name=$("#gn").value.trim()||"Untitled goal", price=+$("#gp").value||0, saved=+$("#gs").value||0;
+    const ex=S.goals.find(x=>x.id===sg.dataset.saveGoal);
+    if(ex){ Object.assign(ex,{name,price,saved}); } else S.goals.push({id:id(),name,price,saved});
+    await persist();
+  };
+  const ss=document.querySelector("[data-save-swap]"); if(ss) ss.onclick=async()=>{
+    const name=$("#sn").value.trim()||"Untitled swap";
+    const data={name,each_cur:+$("#sc").value||0,each_new:+$("#snw").value||0,per_week:+$("#spw").value||0};
+    const ex=S.swaps.find(x=>x.id===ss.dataset.saveSwap);
+    if(ex){ Object.assign(ex,data); } else S.swaps.push({id:id(),active:false,...data});
+    await persist();
+  };
+  const sb=document.querySelector("[data-save-bill]"); if(sb) sb.onclick=async()=>{
+    const name=$("#bn").value.trim()||"Untitled bill";
+    const data={name,amount:+$("#ba").value||0,freq:$("#bf").value};
+    const ex=S.bills.find(x=>x.id===sb.dataset.saveBill);
+    if(ex){ Object.assign(ex,data); } else S.bills.push({id:id(),...data});
+    await persist();
+  };
+  const si=document.querySelector("[data-save-income]"); if(si) si.onclick=async()=>{ S.income={amount:+$("#iw").value||0, freq:$("#if").value}; await persist(); };
+}
+
+async function persist(){ await Store.save(S); clearForms(); }
+
+/* ---------- add buttons ---------- */
+function boot(){
+  $("#addGoal").onclick=()=>{ $("#goalForm").innerHTML=goalForm(null); wireForm(); };
+  $("#addSwap").onclick=()=>{ $("#swapForm").innerHTML=swapForm(null); wireForm(); };
+  $("#addBill").onclick=()=>{ $("#billForm").innerHTML=billForm(null); wireForm(); };
+}
+
+/* ---------- init ---------- */
+(async function(){
+  S = await Store.load();
+  if(!S){ S = seed(); await Store.save(S); }
+  // backfill / migrate older saves
+  if(!S.income){ S.income = {amount:0, freq:"biweekly"}; }
+  else if(S.income.amount===undefined && S.income.weekly!==undefined){ S.income = {amount:+S.income.weekly||0, freq:"weekly"}; }
+  if(!S.income.freq){ S.income.freq = "biweekly"; }
+  S.bills = S.bills || []; S.goals = S.goals || []; S.swaps = S.swaps || [];
+  $("#loading").style.display="none";
+  $("#app").style.display="block";
+  boot(); render();
+})();
+
+/* register service worker so the app works offline once installed to the home screen */
+if("serviceWorker" in navigator){
+  window.addEventListener("load", ()=> navigator.serviceWorker.register("sw.js").catch(()=>{}));
+}
+</script>
